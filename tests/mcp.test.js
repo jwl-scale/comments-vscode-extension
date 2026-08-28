@@ -546,3 +546,69 @@ test('stamping: a half-written or junk session file is never stamped', async () 
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('a root above repositories that hold stores is refused, not answered empty', async () => {
+  // The shape this guards: a workspace directory holding sibling repos, which
+  // is where multi-root windows and agent sessions start. `sub` has threads;
+  // the parent has none and is not a working tree.
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'mdc-mcp-ws-'));
+  const sub = path.join(parent, 'sub');
+  fs.mkdirSync(path.join(sub, '.comments', 'threads'), { recursive: true });
+  fs.mkdirSync(path.join(sub, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(sub, 'src', 'app.ts'), 'function main() {\n  return 42;\n}\n');
+  fs.writeFileSync(
+    path.join(sub, '.comments', 'threads', 'th_seed.jsonl'),
+    JSON.stringify({
+      id: 'ev_seed',
+      type: 'created',
+      seq: 1,
+      ts: '2026-01-01T00:00:00.000Z',
+      actor: { name: 'human', kind: 'human' },
+      version: 2,
+      file: 'src/app.ts',
+      anchor: { start: { line: 1, char: 2 }, end: { line: 1, char: 12 }, text: 'return 42;' },
+      body: 'why 42?',
+      commentId: 'c_seed',
+    }) + '\n',
+  );
+
+  const server = startServer(parent);
+  try {
+    await server.request('initialize', { protocolVersion: '2024-11-05', capabilities: {} });
+
+    const listed = await server.request('tools/call', { name: 'list_threads', arguments: {} });
+    assert.ok(listed.result.isError, 'expected list_threads to refuse an unresolved root');
+    const message = listed.result.content[0].text;
+    assert.match(message, /no comment store/);
+    assert.match(message, /MD_COMMENTS_ROOT/);
+    assert.ok(message.includes(sub), `expected the message to name ${sub}: ${message}`);
+
+    // Writing would otherwise create a second store at the wrong level.
+    const created = await server.request('tools/call', {
+      name: 'create_thread',
+      arguments: { file: 'sub/src/app.ts', anchorText: 'return 42;', body: 'nope' },
+    });
+    assert.ok(created.result.isError, 'expected create_thread to refuse an unresolved root');
+    assert.equal(fs.existsSync(path.join(parent, '.comments')), false, 'no store may be created at the parent');
+  } finally {
+    server.close();
+  }
+});
+
+test('a root with no store and no nested stores stays a valid empty store', async () => {
+  const root = mkFixtureRepo();
+  const server = startServer(root);
+  try {
+    await server.request('initialize', { protocolVersion: '2024-11-05', capabilities: {} });
+    assert.deepEqual(callResult(await server.request('tools/call', { name: 'list_threads', arguments: {} })), []);
+    const created = callResult(
+      await server.request('tools/call', {
+        name: 'create_thread',
+        arguments: { file: 'src/app.ts', anchorText: 'return 42;', body: 'still works' },
+      }),
+    );
+    assert.ok(created.threadId.startsWith('th_'));
+  } finally {
+    server.close();
+  }
+});

@@ -119,7 +119,7 @@ The bundled server (`bin/mcp-comments.js`, zero dependencies, newline-delimited 
 | `attach_suggestion` | attach a unified-diff suggestion for human accept/reject |
 | `re_anchor_thread` | re-pin an orphaned/drifted thread by text or line range |
 
-The workspace root comes from `$MD_COMMENTS_ROOT` or the client's cwd. The extension watches `.comments/` and hot-reloads external writes, so agent replies appear in open editors immediately — comments work as a human↔agent task queue.
+The workspace root comes from `$MD_COMMENTS_ROOT` or the client's cwd, resolved to the repository's primary worktree. One server serves one repository, so a client started in a directory *above* your repos resolves no store — it reports that and names the stores it can see rather than answering with an empty list. **Comments: Copy MCP Setup Command** pins the root into the registration for you. The extension watches `.comments/` and hot-reloads external writes, so agent replies appear in open editors immediately — comments work as a human↔agent task queue.
 
 ### The notary: landing pipeline & blocking gate (`bin/comments-queue.js`)
 

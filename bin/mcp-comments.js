@@ -6,7 +6,9 @@
  * Register:  claude mcp add comments -- node /path/to/bin/mcp-comments.js
  * Root:      $MD_COMMENTS_ROOT, else the client's cwd (resolved to the
  *            repository's PRIMARY working tree — worktree-safe; see
- *            docs/spec/sidecar-v2.md "Store model").
+ *            docs/spec/sidecar-v2.md "Store model"). A root that holds no
+ *            store but sits directly above repositories that do is refused
+ *            rather than served as empty (see requireStore).
  *
  * Sidecar format v2: one append-only JSONL event log per thread under
  * `.comments/threads/<threadId>.jsonl`. This file deliberately duplicates the
@@ -39,14 +41,60 @@ function resolveRoot() {
   const common = git(start, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
   if (common) {
     const commonDir = common.trim();
-    if (path.basename(commonDir) === '.git') return path.dirname(commonDir);
+    if (path.basename(commonDir) === '.git') return { root: path.dirname(commonDir), resolved: true };
   }
-  return start;
+  return { root: start, resolved: false };
 }
 
-const ROOT = resolveRoot();
+const { root: ROOT, resolved: ROOT_RESOLVED } = resolveRoot();
 const THREADS_DIR = path.join(ROOT, '.comments', 'threads');
 const GITATTRIBUTES_LINE = '.comments/threads/*.jsonl merge=union';
+
+/** Directories directly under `dir` that hold a store of their own. */
+function nestedStores(dir) {
+  try {
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
+      .map((e) => path.join(dir, e.name))
+      .filter((p) => fs.existsSync(path.join(p, '.comments', 'threads')))
+      .slice(0, 25);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * One server serves one repository (spec "Store model"), resolved from the
+ * client's cwd. A client started in a workspace *directory* — the parent
+ * holding sibling repos, where multi-root windows and agent sessions often
+ * begin — resolves no working tree, and the store it then reads does not
+ * exist. Answering `[]` there is indistinguishable from "this repository has
+ * no comments": the caller concludes there is no feedback while open threads
+ * sit one directory down.
+ *
+ * Only that shape is refused: no store here, no working tree here, and stores
+ * visible immediately below. A root that simply has no store yet (a fresh
+ * repository, a test fixture outside git) keeps working as before.
+ */
+function misrootedStores() {
+  if (ROOT_RESOLVED || fs.existsSync(THREADS_DIR)) return [];
+  return nestedStores(ROOT);
+}
+
+function requireStore() {
+  const nested = misrootedStores();
+  if (!nested.length) return;
+  throw new Error(
+    `no comment store at ${ROOT}: it is not a git working tree, but these hold stores of their own — ` +
+      `${nested.join(', ')}. One server serves one repository: set $MD_COMMENTS_ROOT to the one you mean, ` +
+      `or start the client inside it.`,
+  );
+}
+
+if (misrootedStores().length) {
+  process.stderr.write(`comments: no store at ${ROOT} (not a working tree) — set $MD_COMMENTS_ROOT\n`);
+}
 
 // ---------- event log: parse / fold / locked append ----------
 
@@ -409,10 +457,12 @@ const TOOLS = [
         status: { type: 'string', enum: ['open', 'resolved'], description: 'Filter by status' },
       },
     },
-    handler: (args) =>
-      listThreadStates()
+    handler: (args) => {
+      requireStore();
+      return listThreadStates()
         .filter((t) => (!args.file || t.file === args.file) && (!args.status || t.status === args.status))
-        .map(threadSummary),
+        .map(threadSummary);
+    },
   },
   {
     name: 'get_thread',
@@ -495,6 +545,7 @@ const TOOLS = [
       required: ['file', 'body'],
     },
     handler: (args) => {
+      requireStore();
       ensureGitattributes();
       const { rel, anchor } = computeAnchor(args);
       const threadId = `th_${crypto.randomUUID()}`;
