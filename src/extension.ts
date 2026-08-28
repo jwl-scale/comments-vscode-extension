@@ -819,10 +819,19 @@ export function activate(context: vscode.ExtensionContext): MdCommentsApi {
   cmd('mdComments.copyMcpSetup', async () => {
     const server = path.join(context.extensionPath, 'bin', 'mcp-comments.js');
     const provider = agentProvider();
+    // The server resolves its store from the client's cwd, and an agent is not
+    // always started in the primary worktree — multi-root windows and sessions
+    // opened on the directory *above* a set of repos resolve no store at all.
+    // We know the root here, so pin it into the registration instead of
+    // depending on where the command happens to be pasted. Both CLIs default
+    // this registration to the current project, so a pinned root stays correct
+    // for it.
+    const root = store.liveRoot();
+    const pin = !root ? '' : provider === 'codex' ? `--env MD_COMMENTS_ROOT="${root}" ` : `-e MD_COMMENTS_ROOT="${root}" `;
     const command =
       provider === 'codex'
-        ? `codex mcp add comments -- node "${server}"`
-        : `claude mcp add comments -- node "${server}"`;
+        ? `codex mcp add comments ${pin}-- node "${server}"`
+        : `claude mcp add comments ${pin}-- node "${server}"`;
     await vscode.env.clipboard.writeText(command);
     vscode.window.showInformationMessage(
       `Copied MCP setup command — run it in a terminal in your project, then ${
